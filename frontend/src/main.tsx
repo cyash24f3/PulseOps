@@ -1,277 +1,143 @@
-import { browserEdition, measure, progress, simulate, stage, waiting } from './browser'
-import { useEffect, useState } from 'react'
+import {
+  browserEdition,
+  measure,
+  progress,
+  simulate,
+  stage,
+  waiting,
+  inProgress,
+  secondsLeft,
+} from './browser'
+import { useEffect, useState, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Activity,
+  CircleHelp,
   ArrowRight,
-  ArrowUpRight,
-  Bot,
   ChevronDown,
   CircleAlert,
-  FlaskConical,
-  LayoutGrid,
-  Pause,
+  Globe,
+  Info,
+  LayoutDashboard,
+  PanelLeft,
   Play,
   RefreshCw,
-  ScanLine,
-  Settings2,
+  Search,
+  Server,
+  Terminal,
+  Radio,
+  X,
+  Clock3,
 } from 'lucide-react'
 import '@fontsource-variable/inter'
+import '@fontsource/ibm-plex-mono/latin-500.css'
 import './style.css'
 import { Chart } from './Chart'
 import { Checks, Detail, Drawer, IncidentList, Pager, Settings } from './Details'
 import {
+  About,
+  Badge,
+  HelpButton,
+  Legend,
+  MonitorRow,
+  Stream,
+  type Controls,
+  type Panel,
+} from './Console'
+import {
   format,
-  stamp,
   label,
-  ms,
   request,
   save,
   type Monitor,
   type Incident,
+  type Sample,
   type Status,
 } from './api'
+import {
+  age,
+  cloud,
+  drill,
+  manual,
+  signal,
+  state,
+  source,
+  description,
+  elapsed,
+  result,
+  response,
+} from './monitor'
 
-const cloud = import.meta.env.MODE === 'cloud'
-function age(at?: string) {
-  if (!at) return 'No samples'
-  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(at)) / 1000))
-  return (seconds > 90 ? Math.floor(seconds / 60) + ' min' : seconds + 's') + ' ago'
+const statusPath = browserEdition ? '#status' : '/status'
+const edition = browserEdition ? 'Browser edition' : cloud ? 'Server edition' : 'Local edition'
+const route = () =>
+  location.pathname === '/status' || (browserEdition && location.hash === '#status')
+    ? 'status'
+    : ['#incidents', '#monitors'].includes(location.hash)
+      ? location.hash.slice(1)
+      : 'overview'
+const nav = [
+  ['overview', 'Overview', LayoutDashboard],
+  ['monitors', 'Monitors', Activity],
+  ['incidents', 'Incidents', CircleAlert],
+  ['status', 'Status page', Radio],
+] as const
+const names: Record<string, string> = {
+  overview: 'Service overview',
+  monitors: 'Monitors',
+  incidents: 'Incident history',
+  status: 'Service status',
 }
-
-type Panel = { type: 'settings' | 'checks'; id: string } | { type: 'incident'; id: number }
-
-const symbols: Record<string, typeof Activity> = {
-  demo: FlaskConical,
-  visionflow: ScanLine,
-  resolveai: Bot,
-}
-
-function Badge({ state }: { state: string }) {
-  return (
-    <span className={'badge ' + state}>
-      {state === 'paused' ? <Pause size={12} fill="currentColor" /> : <i />}
-      {state === 'pending' ? 'Pending · unknown' : label(state)}
-    </span>
-  )
-}
-
-function MonitorRow({
-  m,
-  open,
-  toggle,
-  busy,
-}: {
-  m: Monitor
-  open: (p: Panel) => void
-  toggle: () => void
-  busy: boolean
-}) {
-  const [checking, check] = useState(false)
-  const [notice, feedback] = useState('')
-  async function observe() {
-    check(true)
-    feedback('')
-    try {
-      await request('observe/' + m.id, { headers: { 'X-PulseOps': 'observe' } })
-      window.dispatchEvent(new Event('pulse-observed'))
-    } catch (e) {
-      feedback(String(e))
-    } finally {
-      check(false)
-    }
-  }
-  const Icon = symbols[m.id] || Activity
-  const last = m.checks[0],
-    s = m.summary
-  const history = () => open({ type: 'checks', id: m.id })
-  const range = s.start && s.end ? stamp(s.start) + ' – ' + stamp(s.end) : 'No observations'
-  return (
-    <div className="row">
-      <button className="name" onClick={history}>
-        <span className={'symbol ' + m.id}>
-          <Icon size={21} />
-        </span>
-        <span>
-          <strong>{m.name}</strong>
-          <small>
-            {cloud
-              ? m.id === 'demo'
-                ? 'Internal fixture'
-                : m.manual
-                  ? 'API · Manual'
-                  : m.available
-                    ? 'Backend health'
-                    : 'No target'
-              : browserEdition
-                ? m.id === 'site'
-                  ? 'Website · 30s'
-                  : m.id === 'demo'
-                    ? 'Simulated'
-                    : 'Website · Manual'
-                : (m.id === 'demo' ? 'Simulated' : 'Local service') + ' · ' + m.interval + 's'}
-          </small>
-        </span>
-      </button>
-      <div>
-        <Badge
-          state={
-            cloud && last && m.enabled && Date.now() - Date.parse(last.at) > m.interval * 3000
-              ? 'stale'
-              : m.state
-          }
-        />
-      </div>
-      <div className="last" data-label="Last check">
-        {last ? <time title={stamp(last.at)}>{format(last.at)}</time> : '—'}
-        {cloud && <small>{age(last?.at)}</small>}
-      </div>
-      <div className="latency" data-label="Latency">
-        {last ? ms(last.ms) : '—'}
-      </div>
-      <button className="ratio" title={range} onClick={history} data-label="Success rate">
-        {s.rate === null ? (
-          'No data'
-        ) : (
-          <span>
-            <b>{(s.rate * 100).toFixed(1)}%</b>
-            <small>
-              {s.passed} / {s.total} checks
-            </small>
-          </span>
-        )}
-      </button>
-      <button
-        className="history"
-        aria-label={'Check history for ' + m.name}
-        title={range}
-        onClick={history}
-      >
-        <span className="bars">
-          {Array.from({ length: 40 }, (_, i) => {
-            const c = m.checks[39 - i]
-            return (
-              <span
-                key={i}
-                className={!c ? '' : c.outcome === 'ok' ? 'pass' : 'miss'}
-                title={
-                  c
-                    ? stamp(c.at) +
-                      ' · ' +
-                      (c.code || '') +
-                      ' ' +
-                      label(c.outcome) +
-                      ' · ' +
-                      ms(c.ms)
-                    : 'No data'
-                }
-              />
-            )
-          })}
-        </span>
-      </button>
-      {cloud ? (
-        <div className="controls">
-          {m.manual ? (
-            <div>
-              <button className="action" disabled={checking || !!m.cooldown} onClick={observe}>
-                {checking ? '…' : m.cooldown ? Math.ceil(m.cooldown) + 's' : 'Check'}
-              </button>
-              {notice && <small role="alert">{notice}</small>}
-            </div>
-          ) : (
-            <button className="action" onClick={history}>
-              History
-            </button>
-          )}
-        </div>
-      ) : browserEdition ? (
-        <div className="controls">
-          {m.id === 'demo' ? (
-            <button className="action" onClick={simulate} disabled={waiting('demo')}>
-              Run
-            </button>
-          ) : m.available ? (
-            <button className="action" onClick={() => measure(m.id)} disabled={waiting(m.id)}>
-              Check
-            </button>
-          ) : (
-            <span>—</span>
-          )}
-        </div>
-      ) : (
-        <div className="controls">
-          <button
-            className="icon"
-            aria-label={(m.enabled ? 'Pause ' : 'Resume ') + m.name}
-            title={m.enabled ? 'Pause' : 'Resume'}
-            disabled={busy || !m.available}
-            onClick={toggle}
-          >
-            {m.enabled ? <Pause size={16} /> : <Play size={16} />}
-          </button>
-          <button
-            className="icon"
-            aria-label={'Settings for ' + m.name}
-            title="Monitor settings"
-            onClick={() => open({ type: 'settings', id: m.id })}
-          >
-            <Settings2 size={17} />
-          </button>
-        </div>
-      )}
-    </div>
-  )
-}
-
 function App() {
-  const [readonly, setReadonly] = useState(
-    browserEdition ? location.hash === '#status' : location.pathname === '/status',
-  )
-  const [history, show] = useState(location.hash === '#incidents')
-  const [monitors, set] = useState<Monitor[]>([])
+  const [view, navigate] = useState(route)
+  const readonly = view === 'status',
+    history = view === 'incidents',
+    overview = view === 'overview'
+  const [rows, set] = useState<Monitor[]>([])
   const [statuses, status] = useState<Status[]>([])
   const [incidents, list] = useState<Incident[]>([])
   const [updated, tick] = useState(0)
+  const [now, clock] = useState(Date.now)
   const [selected, select] = useState(browserEdition ? 'site' : 'demo')
   const [panel, open] = useState<Panel | null>(null)
   const [offset, page] = useState(0)
   const [filter, filterBy] = useState('')
+  const [query, search] = useState('')
   const [error, fail] = useState('')
-  const [actionError, warn] = useState('')
+  const [notice, warn] = useState<Record<string, string>>({})
+  const [running, run] = useState<string[]>([])
   const [busy, pending] = useState(false)
-  const [, clock] = useState(0)
-  useEffect(() => {
-    if (cloud) {
-      const timer = setInterval(() => clock(Date.now()), 1000)
-      return () => clearInterval(timer)
-    }
-  }, [])
   const [nonce, reload] = useState(0)
+  const [compact, collapse] = useState(false)
+  const [info, explain] = useState(false)
+  const [refreshing, working] = useState(false)
+  const [until, limit] = useState(0)
   const refresh = () => reload((n) => n + 1)
+  const refreshingRef = useRef(false)
   useEffect(() => {
-    function route() {
-      if (browserEdition) setReadonly(location.hash === '#status')
-      show(location.hash === '#incidents')
+    const timer = setInterval(() => clock(Date.now()), 1000)
+    function change() {
+      navigate(route())
       page(0)
       filterBy('')
+      search('')
       open(null)
+      explain(false)
     }
-    window.addEventListener('hashchange', route)
-    return () => window.removeEventListener('hashchange', route)
+    window.addEventListener('hashchange', change)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('hashchange', change)
+    }
   }, [])
   useEffect(() => {
-    if (cloud) {
-      window.addEventListener('pulse-observed', refresh)
-      return () => window.removeEventListener('pulse-observed', refresh)
-    }
     if (!browserEdition) return
-    const visibleCheck = () => {
+    function check() {
       if (!document.hidden) measure('site')
     }
-    const timer = setInterval(visibleCheck, 30000)
+    const timer = setInterval(check, 30000)
     window.addEventListener('pulse-change', refresh)
-    visibleCheck()
+    check()
     return () => {
       clearInterval(timer)
       window.removeEventListener('pulse-change', refresh)
@@ -285,36 +151,49 @@ function App() {
       running = true
       try {
         if (readonly) {
-          const result = await request<Status[]>('status')
-          if (current) status(result)
+          const [result, meta] = await Promise.all([
+            request<Status[]>('status'),
+            cloud ? Promise.resolve([]) : request<Monitor[]>('monitors'),
+          ])
+          if (current) {
+            status(result)
+            if (!cloud) set(meta)
+          }
         } else {
-          const [rows, issues] = await Promise.all([
+          const [result, issues] = await Promise.all([
             request<Monitor[]>('monitors'),
             request<Incident[]>(
-              'incidents?limit=11&offset=' + offset + (filter ? '&monitor=' + filter : ''),
+              'incidents?limit=11&offset=' +
+                offset +
+                (history && filter ? '&monitor=' + filter : ''),
             ),
           ])
           if (current) {
-            set(rows)
+            set(result)
             list(issues)
           }
         }
         if (current) {
           tick(Date.now())
+          clock(Date.now())
           fail('')
         }
-      } catch (e) {
-        if (current) fail('Refresh failed. Showing the last available observations. ' + String(e))
+      } catch {
+        if (current) fail('Unable to refresh. The host may be waking up. Retry in a minute.')
       } finally {
         running = false
+        if (current) {
+          working(false)
+          refreshingRef.current = false
+        }
       }
     }
     poll()
-    // Stop automatic network requests after a short live view, even on sleeping hosts.
-    const until = Date.now() + 70000
+    const end = Date.now() + 70000
+    limit(end)
     const timer = setInterval(
       () => {
-        if (!cloud || (!document.hidden && Date.now() < until)) poll()
+        if (!cloud || (!document.hidden && Date.now() < end)) poll()
       },
       browserEdition ? 1000 : cloud ? 5000 : 2500,
     )
@@ -322,267 +201,504 @@ function App() {
       current = false
       clearInterval(timer)
     }
-  }, [offset, filter, nonce, readonly])
-  const toggle = async (m: Monitor) => {
+  }, [offset, history ? filter : '', nonce, readonly])
+  const notices = useRef<Record<string, number>>({})
+  useEffect(() => () => Object.values(notices.current).forEach(clearTimeout), [])
+  function feedback(key: string, value: string) {
+    clearTimeout(notices.current[key])
+    warn((prev) => ({ ...prev, [key]: value }))
+    if (value)
+      notices.current[key] = window.setTimeout(
+        () => warn((prev) => ({ ...prev, [key]: '' })),
+        15000,
+      )
+  }
+  async function toggle(m: Monitor) {
     pending(true)
-    warn('')
     try {
       await save(m.id, { ...m, enabled: !m.enabled })
       refresh()
+      feedback(m.id, '')
     } catch (e) {
-      warn(String(e))
+      feedback(m.id, String(e))
     } finally {
       pending(false)
     }
   }
-  const chart = monitors.find((m) => m.id === selected)
-  const target = monitors.find((m) => m.id === panel?.id)
-  const active = monitors.filter((m) => m.active).length
-  const enabled = monitors.filter((m) => m.enabled).length
+  const remaining = (m: Monitor) =>
+    browserEdition
+      ? secondsLeft(m.id)
+      : Math.max(0, Math.ceil((m.cooldown || 0) - Math.max(0, now - updated) / 1000))
+  const checking = (m: Monitor) => (browserEdition ? inProgress(m.id) : running.includes(m.id))
+  async function observe(m: Monitor) {
+    if (checking(m) || remaining(m) || m.state === 'paused') return
+    feedback(m.id, '')
+    if (browserEdition) {
+      if (!drill(m) && rows.filter(checking).length >= 2) {
+        feedback(m.id, 'Two checks are in progress. Retry when one finishes.')
+        return
+      }
+      if (drill(m)) {
+        select(m.id)
+        await simulate()
+      } else await measure(m.id)
+      return
+    }
+    run((r) => [...r, m.id])
+    try {
+      const s = await request<Sample>('observe/' + m.id, { headers: { 'X-PulseOps': 'observe' } })
+      const cold =
+        ['timeout', 'connection_error'].includes(s.outcome) || [502, 503, 504].includes(s.code || 0)
+      if (s.outcome !== 'ok')
+        feedback(
+          m.id,
+          result(s) +
+            (response(s) ? ' · ' + elapsed(s.ms) : '') +
+            (cold ? ' — The host may be waking up. Retry after the cooldown.' : ''),
+        )
+    } catch (e) {
+      feedback(
+        m.id,
+        String(e).includes('once per minute')
+          ? 'Recently checked. Wait for the cooldown.'
+          : 'Check interrupted. The host may be waking up. Retry in a minute.',
+      )
+    } finally {
+      refresh()
+      run((r) => r.filter((k) => k !== m.id))
+    }
+  }
+  const c: Controls = { now, busy, open, toggle, observe, pending: checking, remaining }
+  const manualRows = rows.filter(manual)
+  const ready = manualRows.filter((m) => !remaining(m) && !checking(m) && m.state !== 'paused')
+  const summary = rows.reduce<Record<string, number>>((acc, m) => {
+    const s = state(m, now)
+    acc[s] = (acc[s] || 0) + 1
+    return acc
+  }, {})
+  const active = rows.filter((m) => m.active).length
   const detail = (id: number) => open({ type: 'incident', id })
+  const target = rows.find((m) => m.id === panel?.id)
+  const chart = rows.find((m) => m.id === selected) ?? rows[0]
+  const visible = rows.filter(
+    (m) =>
+      (!filter || filter === state(m, now)) &&
+      m.name.toLowerCase().includes(query.toLowerCase().trim()),
+  )
+  const guide = () => {
+    open({ type: 'help' })
+  }
+  const link = (key: string) =>
+    key === 'status' ? statusPath : (readonly && !browserEdition ? '/' : '') + '#' + key
+  const EditionIcon = browserEdition ? Globe : cloud ? Server : Terminal
+  const idle = cloud && updated > 0 && now >= until
+  const messages = rows.flatMap((m) => {
+    const message = m.state === 'unreadable' ? description(m, now) : notice[m.id]
+    return message ? [{ m, message }] : []
+  })
   return (
-    <>
-      <header>
-        <div className="wrap">
-          <a href={browserEdition ? '#overview' : '/'} className="brand">
-            <span>
-              <Activity size={24} strokeWidth={2.5} />
-            </span>
-            PulseOps
-          </a>
-          {!readonly && (
-            <nav>
-              <a className={!history ? 'current' : ''} href="#overview">
-                <LayoutGrid size={16} />
-                Overview
-              </a>
-              <a className={history ? 'current' : ''} href="#incidents">
-                <CircleAlert size={17} />
-                Incidents{active > 0 && <b>{active}</b>}
-              </a>
-            </nav>
-          )}
-          <a
-            className="statusLink"
-            href={
-              browserEdition ? (readonly ? '#overview' : '#status') : readonly ? '/' : '/status'
-            }
-          >
-            {readonly ? 'Dashboard' : 'Status page'} <ArrowUpRight size={15} />
-          </a>
-        </div>
-      </header>
-      <main className={'wrap ' + (readonly ? 'readonly' : '')}>
-        <div className="title">
-          <div>
-            <h1>
-              {readonly ? 'Service status' : history ? 'Incident history' : 'Service overview'}
-            </h1>
-            {!readonly && (
-              <p>
-                {history
-                  ? 'Confirmed outages and recovery events.'
-                  : enabled +
-                    ' of ' +
-                    monitors.length +
-                    ' monitors active · ' +
-                    active +
-                    ' open incident' +
-                    (active === 1 ? '' : 's')}
-              </p>
-            )}
-          </div>
-          <div className="updated">
-            <span className={error ? 'offline' : ''}>
-              <i />
-              {error ? 'Offline' : updated ? (cloud ? 'Read only' : 'Live') : 'Connecting'}
-            </span>
-            {browserEdition
-              ? 'Browser edition'
-              : updated > 0 && 'Updated ' + format(new Date(updated).toISOString())}
-            <button
-              className="icon"
-              aria-label="Refresh now"
-              title="Refresh now"
-              onClick={browserEdition ? () => measure('site') : refresh}
-              disabled={browserEdition && waiting('site')}
+    <div className={'shell ' + (compact ? 'compact ' : '')}>
+      <aside>
+        <a className="brand" href={link('overview')} aria-label="PulseOps">
+          <svg viewBox="0 0 32 32" width="32" height="32" fill="none" aria-hidden="true">
+            <path
+              d="M3 14v5m6-10v15m7-21v26m7-21v14m6-9v5"
+              stroke="currentColor"
+              strokeWidth="3.6"
+              strokeLinecap="round"
+            />
+          </svg>
+          <strong>PulseOps</strong>
+        </a>
+        <nav aria-label="Workspace">
+          <h4>Workspace</h4>
+          {nav.map(([key, title, Icon]) => (
+            <a
+              key={key}
+              href={link(key)}
+              title={title}
+              aria-label={readonly && key === 'overview' ? 'Dashboard' : title}
+              aria-current={key === view ? 'page' : undefined}
             >
-              <RefreshCw size={15} />
-            </button>
-          </div>
-        </div>
-        {cloud && (
-          <div className="drill">
-            <div>
-              <strong>Server monitoring · FastAPI and SQLite</strong>
-              <p>
-                Python runs the checks while the server is awake. This view refreshes for one
-                minute. Select refresh to resume. A sleeping or stopped host leaves gaps in the
-                history.
-              </p>
-              <p>
-                The internal fixture is simulated. Manual checks may time out while a service wakes.
-                Retry after a minute. Backend checks require connected services. An ephemeral host
-                loses history on sleep or restart. <a href="/assets/notices.txt">Notices</a>
-              </p>
-            </div>
-          </div>
-        )}
-        {(error || actionError) && <p role="alert">{error || actionError}</p>}
-        {browserEdition && !readonly && !history && (
-          <section className="drill">
-            <div>
-              <strong>Simulate an outage</strong>
-              <p>Send four simulated failures, then two successes. Only this tab is affected.</p>
-            </div>
-            <span role="status">{progress()}</span>
-            <button
-              className="action"
-              disabled={waiting('demo')}
-              onClick={() => {
-                select('demo')
-                simulate()
-              }}
-            >
-              <Play size={15} />
-              {waiting('demo') ? 'Running…' : stage ? 'Run again' : 'Run simulation'}
-            </button>
-          </section>
-        )}
-        {browserEdition && monitors.some((m) => m.state === 'unreadable') && (
-          <p role="alert">
-            Website response unavailable due to CORS, network error or timeout. No sample counted.
-            Earlier results remain visible.
-          </p>
-        )}
-        {readonly ? (
-          <div className="panel">
-            {statuses.map((t) => (
-              <div className="sample" key={t.name}>
-                <strong>
-                  {t.name}
-                  {t.simulated ? ' · Simulated' : ''}
-                  {cloud && <small>{age(t.last)}</small>}
-                </strong>
-                <Badge
-                  state={
-                    cloud &&
-                    t.last &&
-                    t.interval &&
-                    Date.now() - Date.parse(t.last) > t.interval * 3000
-                      ? 'stale'
-                      : t.state
-                  }
-                />
-              </div>
+              <Icon size={17} />
+              <span>{readonly && key === 'overview' ? 'Dashboard' : title}</span>
+              {key === 'incidents' && !!active && !readonly && <b>{active}</b>}
+            </a>
+          ))}
+        </nav>
+        {!readonly && !!rows.length && (
+          <div className="quick">
+            <h4>Services</h4>
+            {rows.map((m) => (
+              <button
+                key={m.id}
+                onClick={() => {
+                  open({ type: 'checks', id: m.id })
+                }}
+              >
+                <i className={'dot ' + signal(state(m, now))} />
+                {m.name}
+              </button>
             ))}
           </div>
-        ) : history ? (
-          <section className="panel">
-            <div className="panelHead">
-              <h2>Incidents</h2>
-              <label className="select">
-                <select
-                  aria-label="Filter incidents"
-                  value={filter}
-                  onChange={(e) => {
-                    filterBy(e.target.value)
-                    page(0)
-                  }}
-                >
-                  <option value="">All services</option>
-                  {monitors.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown size={15} />
-              </label>
+        )}
+        <div className={cloud ? 'bottomnav server' : 'bottomnav'}>
+          <button onClick={guide} title="Monitoring guide">
+            <CircleHelp size={17} />
+            <span>Monitoring guide</span>
+          </button>
+          <div className="edition" title={edition}>
+            <EditionIcon size={18} />
+            <div>
+              <span>{edition}</span>
+              <small>
+                {cloud ? 'Read only' : browserEdition ? 'This tab only' : 'Local controls'}
+              </small>
             </div>
-            <IncidentList items={incidents.slice(0, 10)} monitors={monitors} open={detail} />
-            <Pager offset={offset} page={page} more={incidents.length > 10} />
-          </section>
-        ) : (
-          <>
-            <section className="panel monitors">
-              <div className="panelHead">
-                <h2>
-                  Monitors <em>{monitors.length}</em>
-                </h2>
-                <div className="key">
-                  <span>
-                    <i className="pass" />
-                    Passed
-                  </span>
-                  <span>
-                    <i className="miss" />
-                    Failed
-                  </span>
-                  <span>
-                    <i />
-                    No data
-                  </span>
-                </div>
+          </div>
+        </div>
+      </aside>
+      <div className="workspace">
+        <header>
+          <button
+            className="icon desktop"
+            aria-label="Toggle sidebar"
+            onClick={() => collapse(!compact)}
+          >
+            <PanelLeft size={17} />
+          </button>
+
+          <span className="crumb">
+            <span>PulseOps</span>
+            <span>/</span>
+            {nav.find((n) => n[0] === view)?.[1]}
+          </span>
+          <div className="updated">
+            <span>
+              <span className="updateLabel">
+                {error
+                  ? 'Offline'
+                  : idle
+                    ? 'Refresh paused'
+                    : !updated
+                      ? 'Connecting'
+                      : browserEdition
+                        ? 'Browser edition'
+                        : 'Updated'}
+              </span>{' '}
+              {!browserEdition && !idle && !!updated && !error && (
+                <time>{format(new Date(updated).toISOString())}</time>
+              )}
+            </span>
+            <button
+              className="icon"
+              title={idle ? 'Resume live updates' : 'Refresh now'}
+              aria-label="Refresh now"
+              disabled={refreshing || (browserEdition && waiting('site'))}
+              onClick={() => {
+                if (refreshingRef.current) return
+                refreshingRef.current = true
+                working(true)
+                if (browserEdition) measure('site')
+                refresh()
+              }}
+            >
+              <RefreshCw size={15} className={refreshing ? 'spin' : ''} />
+            </button>
+            <HelpButton onClick={guide} />
+          </div>
+        </header>
+        <main>
+          <div className="title">
+            <div>
+              <div className="headline">
+                <h1>{names[view]}</h1>
+                <button
+                  className="icon"
+                  aria-label="About monitoring"
+                  title="About monitoring"
+                  aria-expanded={info}
+                  onClick={() => explain(!info)}
+                >
+                  <Info size={16} />
+                </button>
               </div>
-              <div className="row headings">
-                <span>Service</span>
-                <span>Status</span>
-                <span>Last check</span>
-                <span>Latency</span>
-                <span>Success rate</span>
-                <span>Last 40 checks</span>
-                <span>Actions</span>
-              </div>
-              {monitors.map((m) => (
-                <MonitorRow key={m.id} m={m} open={open} busy={busy} toggle={() => toggle(m)} />
-              ))}
-              <div className="note">
-                {browserEdition && (
-                  <>
-                    PulseOps checks its static release every 30 seconds while visible. Other
-                    websites require a manual check. Reloading clears this tab’s history. <br />
-                  </>
-                )}
-                Observed check success rate · Up to 60 completed checks per service. Select a
-                service for exact times and results.
-              </div>
-            </section>
-            <div className="bottom">
-              {chart && <Chart monitors={monitors} monitor={chart} select={select} />}
-              <section className="panel recent">
-                <div className="panelHead">
-                  <h2>Recent incidents</h2>
-                  <a href="#incidents">
-                    View all <ArrowRight size={15} />
+              {!readonly && !history && !!updated && (
+                <div className="summary">
+                  {Object.entries(summary).map(([s, n]) => (
+                    <span key={s}>
+                      <i className={'dot ' + signal(s)} />
+                      {n} {label(s).toLowerCase()}
+                    </span>
+                  ))}
+                  <a href={link('incidents')}>
+                    <CircleAlert size={14} />
+                    {active} open incident{active === 1 ? '' : 's'}
                   </a>
                 </div>
-                <IncidentList items={incidents.slice(0, 4)} monitors={monitors} open={detail} />
-              </section>
+              )}
             </div>
-          </>
-        )}
-        {browserEdition && (
-          <footer className="note">
-            Browser edition · This tab only · Website availability and simulated events. Scheduled
-            backend checks and persistent history require the local Python or Docker app.{' '}
-            <a href="./notices.txt">Notices</a>
-          </footer>
-        )}
-      </main>
+            {!readonly &&
+              !history &&
+              (browserEdition ? (
+                <button
+                  className="primary"
+                  disabled={waiting('demo')}
+                  onClick={() => {
+                    select('demo')
+                    simulate()
+                  }}
+                >
+                  <Play size={14} />
+                  {waiting('demo') ? 'Running…' : 'Run simulation'}
+                </button>
+              ) : cloud && manualRows.length > 0 ? (
+                <button
+                  className="primary"
+                  disabled={!ready.length || !!running.length}
+                  title={
+                    ready.length
+                      ? 'Check ' + ready.map((m) => m.name).join(' and ')
+                      : 'Wait until a manual check becomes available'
+                  }
+                  onClick={() => ready.forEach(observe)}
+                >
+                  <Play size={14} />
+                  {running.length
+                    ? 'Checking…'
+                    : ready.length
+                      ? 'Check APIs'
+                      : manualRows.every((m) => m.state === 'paused')
+                        ? 'Paused'
+                        : 'On cooldown'}
+                </button>
+              ) : null)}
+          </div>
+          {info && (
+            <section className="panel info">
+              <About />
+            </section>
+          )}
+          {error && (
+            <div className="notice" role="alert">
+              {error}
+            </div>
+          )}
+          {idle && (
+            <div className="notice">
+              <Clock3 size={15} />
+              Automatic refresh paused. <button onClick={refresh}>Resume updates</button>
+            </div>
+          )}
+          {!readonly && !history && (
+            <div aria-live="polite">
+              {browserEdition && !!stage && (
+                <div className="notice">
+                  Simulation · {inProgress('demo') ? progress() : 'Incident resolved'}
+                  <button onClick={() => open({ type: 'checks', id: 'demo' })}>View checks</button>
+                </div>
+              )}
+              {messages.map(({ m, message }) => (
+                <div className="notice" key={m.id}>
+                  <strong>{m.name}</strong> {message}
+                  {!checking(m) && m.state !== 'unreadable' && (
+                    <button
+                      className="icon"
+                      aria-label={'Dismiss ' + m.name}
+                      onClick={() => feedback(m.id, '')}
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {!updated && !error ? (
+            <div className="empty">Loading observations…</div>
+          ) : readonly ? (
+            <section className="panel statuspage">
+              {statuses.map((s) => {
+                const m = rows.find((t) => t.name === s.name)
+                const when = cloud ? s.last : m?.checks[0]?.at
+                const stale =
+                  when &&
+                  s.interval &&
+                  (!Number.isFinite(Date.parse(when)) || now - Date.parse(when) > s.interval * 3000)
+                const status =
+                  !cloud && m
+                    ? state(m, now)
+                    : s.state === 'ready'
+                      ? 'unchecked'
+                      : s.state === 'paused'
+                        ? 'paused'
+                        : stale
+                          ? 'stale'
+                          : s.state
+                return (
+                  <div key={s.name} className="sample">
+                    <span>
+                      <strong>{s.name}</strong>
+                      <small>
+                        {s.simulated
+                          ? 'Simulated'
+                          : m && !cloud
+                            ? source(m)
+                            : s.interval === 60
+                              ? 'Manual API'
+                              : 'Scheduled'}{' '}
+                        · {when ? age(when, now) : 'No checks yet'}
+                      </small>
+                    </span>
+                    <Badge status={status} />
+                  </div>
+                )
+              })}
+            </section>
+          ) : history ? (
+            <section className="panel incidents">
+              <div className="panelHead">
+                <h2>Incidents</h2>
+                <label className="select">
+                  <select
+                    aria-label="Filter incidents"
+                    value={filter}
+                    onChange={(e) => {
+                      filterBy(e.target.value)
+                      page(0)
+                    }}
+                  >
+                    <option value="">All services</option>
+                    {rows.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={14} />
+                </label>
+              </div>
+              <IncidentList items={incidents.slice(0, 10)} monitors={rows} open={detail} />
+              <Pager offset={offset} page={page} more={incidents.length > 10} />
+            </section>
+          ) : (
+            <>
+              <section className="panel monitors">
+                <div className="panelHead">
+                  <h2>
+                    Monitors <em>{visible.length}</em>
+                  </h2>
+                  {overview ? (
+                    <Legend />
+                  ) : (
+                    <div className="filter">
+                      <label>
+                        <Search size={14} />
+                        <input
+                          type="search"
+                          placeholder="Find monitor"
+                          aria-label="Find monitor"
+                          value={query}
+                          onChange={(e) => search(e.target.value)}
+                        />
+                      </label>
+                      <label className="select">
+                        <select
+                          aria-label="Filter by status"
+                          value={filter}
+                          onChange={(e) => filterBy(e.target.value)}
+                        >
+                          <option value="">All states</option>
+                          {Array.from(new Set([...Object.keys(summary), filter]))
+                            .filter(Boolean)
+                            .map((s) => (
+                              <option key={s} value={s}>
+                                {label(s)}
+                              </option>
+                            ))}
+                        </select>
+                        <ChevronDown size={14} />
+                      </label>
+                    </div>
+                  )}
+                </div>
+                <div role="table" aria-label="Service monitors">
+                  <div className="headings" role="row">
+                    {[
+                      'Service',
+                      'Status',
+                      'Latency',
+                      'Pass rate',
+                      'Last 32 checks',
+                      'Last check',
+                      'Actions',
+                    ].map((t) => (
+                      <span role="columnheader" key={t}>
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                  {visible.map((m) => (
+                    <MonitorRow key={m.id} m={m} c={c} />
+                  ))}
+                </div>
+                {!visible.length && !!updated && <p className="empty">No matching monitors</p>}
+                {!!manualRows.length && (
+                  <div className="note" role="status">
+                    <Info size={14} />
+                    <span>
+                      {running.length
+                        ? 'Checking ' +
+                          rows
+                            .filter(checking)
+                            .map((m) => m.name)
+                            .join(' and ') +
+                          '… A sleeping host may exceed the 4s deadline.'
+                        : cloud
+                          ? 'API checks run on demand. If a service is waking up, retry after 60s.'
+                          : 'Check other websites on demand. Reloading clears this tab’s history.'}
+                    </span>
+                  </div>
+                )}
+              </section>
+              {overview && (
+                <div className="lower">
+                  {chart && <Chart monitors={rows} monitor={chart} select={select} now={now} />}
+                  <div className="panel activity">
+                    <section className="recent">
+                      <div className="panelHead">
+                        <h2>Recent incidents</h2>
+                        <a href="#incidents">
+                          View all <ArrowRight size={14} />
+                        </a>
+                      </div>
+                      <IncidentList items={incidents.slice(0, 3)} monitors={rows} open={detail} />
+                    </section>
+                    {incidents.length < 2 && <Stream rows={rows} open={open} />}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </main>
+      </div>
       {panel && (
         <Drawer
           title={
             panel.type === 'incident'
               ? 'Incident #' + panel.id
-              : panel.type === 'settings'
-                ? 'Monitor settings'
-                : 'Check history'
+              : panel.type === 'help'
+                ? 'Monitoring guide'
+                : panel.type === 'settings'
+                  ? 'Monitor settings'
+                  : 'Service details'
           }
           close={() => open(null)}
         >
           {panel.type === 'incident' ? (
-            <Detail id={panel.id} updated={updated} />
+            <Detail id={panel.id} updated={updated} monitors={rows} sync={refresh} />
+          ) : panel.type === 'help' ? (
+            <About />
           ) : (
             target &&
             (panel.type === 'settings' ? (
@@ -594,13 +710,17 @@ function App() {
                 }}
               />
             ) : (
-              <Checks m={target} updated={updated} />
+              <Checks
+                m={target}
+                updated={updated}
+                c={c}
+                message={messages.find((v) => v.m.id === target.id)?.message}
+              />
             ))
           )}
         </Drawer>
       )}
-    </>
+    </div>
   )
 }
-
 createRoot(document.getElementById('root')!).render(<App />)

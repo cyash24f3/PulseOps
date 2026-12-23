@@ -177,3 +177,7 @@ export function snapshot(path: string) {
     return structuredClone(incidents.find((i) => i.id === Number(route.split('/')[1])))
   return rows.find((t) => t.id === route.split('/')[1])?.checks.slice(offset, offset + 11)
 }
+
+export const secondsLeft = (id: string) =>
+  Math.max(0, Math.ceil(((next.get(id) ?? 0) - Date.now()) / 1000))
+export const inProgress = (id: string) => running.has(id)

@@ -16,9 +16,17 @@ PulseOps measures service latency and turns repeated failures into a single inci
 
 1. The PulseOps row measures a real request to the site's static release marker on load and every 30 seconds while the tab is visible. **Check** takes another reading. A healthy response matches the service and build revision. It establishes website availability only.
 2. Select **Run simulation**. A separate fixture supplies synthetic response codes and latencies. Watch it move from healthy to failing, down, recovering and healthy. Three failures open an incident. A fourth keeps the same incident open. Two consecutive successes close it.
-3. Open **Recent incidents** for the timestamped timeline or **Status page** for a summary. Select a service to inspect samples. The success ratio counts passes over up to 60 completed checks. The response chart uses nearest-rank p95, excluding timeouts.
+3. Open **Recent incidents** for the timestamped timeline or **Status page** for a summary. Select a service to inspect samples. The success ratio counts passes over up to 60 completed checks. Use **1m**, **5m** or **All** to inspect the loaded checks. The median needs two timed HTTP responses. Nearest-rank p95 needs twenty. Timeouts and connection errors have no response latency.
 
 Observations live in one tab and reset on reload. This is not 24/7 monitoring. VisionFlow and ResolveAI are manual website checks only when configured. An unreadable response, including a blocked cross-origin fetch, adds no sample. Checks omit credentials, reject redirects and time out after six seconds. There is no destination input. The historical [120-check benchmark](docs/benchmarks.md) is separate from this session.
+
+## Using the console
+
+**Overview** shows the last 32 check outcomes, the latest measured latency and the age of each observation. Grey slots mean no sample. A pass rate describes recorded checks only. **Monitors** filters by service name or state. Select a name to open history and inspect individual outcomes. In the chart, hover, tap or use the arrow keys to inspect a point.
+
+**Unchecked** means no stored observation. **Stale** means the last check is older than three intervals, including 180 seconds for manual server checks and 90 seconds for manual browser checks. The server dashboard stops refreshing after about a minute. Refreshing the view reads saved observations. **Check APIs** explicitly probes the available targets outside cooldown.
+
+**Incidents** records the first failure, detection and recovery separately. The status page is read-only. Simulation data stays separate from website and API observations.
 
 ## Full local app
 

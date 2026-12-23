@@ -1,10 +1,21 @@
+import { Action, Badge, Mark, type Controls } from './Console'
+import {
+  cloud,
+  manual,
+  description,
+  elapsed,
+  metric,
+  response,
+  signal,
+  state,
+  source,
+} from './monitor'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CheckCircle2, CircleAlert, X, ChevronRight, History } from 'lucide-react'
 import {
   duration,
   label,
   stamp,
-  ms,
   request,
   save,
   type Monitor,
@@ -154,13 +165,24 @@ export function IncidentList({
   ) : (
     <div className="empty">
       <History />
-      No incidents recorded<small>Confirmed outages will appear here.</small>
+      No incidents recorded
     </div>
   )
 }
 
-export function Detail({ id, updated }: { id: number; updated: number }) {
+export function Detail({
+  id,
+  updated,
+  monitors,
+  sync,
+}: {
+  sync: () => void
+  id: number
+  updated: number
+  monitors: Monitor[]
+}) {
   const [incident, set] = useState<Incident>()
+  const reconciled = useRef(false)
   const [error, fail] = useState('')
   useEffect(() => {
     let live = true
@@ -168,6 +190,11 @@ export function Detail({ id, updated }: { id: number; updated: number }) {
       .then((r) => {
         if (live) {
           set(r)
+          // A recovery can land between the overview read and this detail read.
+          if (r.resolved && !reconciled.current && monitors.some((m) => m.active === id)) {
+            reconciled.current = true
+            sync()
+          }
           fail('')
         }
       })
@@ -181,33 +208,70 @@ export function Detail({ id, updated }: { id: number; updated: number }) {
       {error && <p role="alert">{error}</p>}
       {incident && (
         <>
-          <h3>
-            {label(incident.reason)} · {incident.resolved ? 'Resolved' : 'Open'}
-          </h3>
-          <p>
-            Observed for <b>{duration(incident.first_failure, incident.resolved)}</b> from first
-            failure. Incident open for <b>{duration(incident.detected, incident.resolved)}</b> from
-            detection.
-          </p>
-          <ol>
-            {incident.events?.map((event, i) => (
-              <li key={i}>
-                <b>{label(event.kind)}</b>
-                <small>{stamp(event.at)}</small>
-              </li>
-            ))}
-          </ol>
-          <p>
-            All times are local. The outage may have started or ended between observations.
-            Durations include any pauses.
-          </p>
+          <div className="detail">
+            <div className="itemTitle">
+              <h3>{monitors.find((m) => m.id === incident.monitor)?.name}</h3>
+              <span className={'result ' + (incident.resolved ? 'good' : 'red')}>
+                {incident.resolved ? 'Resolved' : 'Open'}
+              </span>
+            </div>
+            <p>
+              {incident.monitor === 'demo' ? 'Simulated · ' : ''}
+              {incident.reason.startsWith('http_error ')
+                ? 'HTTP ' + incident.reason.split(' ')[1]
+                : label(incident.reason)}
+            </p>
+            <div className="facts">
+              <span>
+                Observed duration<b>{duration(incident.first_failure, incident.resolved)}</b>
+              </span>
+              <span>
+                Time open<b>{duration(incident.detected, incident.resolved)}</b>
+              </span>
+            </div>
+            <h4>Event timeline</h4>
+            <ol>
+              {incident.events?.map((event, i) => {
+                const messages: Record<string, string> = {
+                  first_failure: 'First unsuccessful check',
+                  opened: 'Failure threshold reached',
+                  recovery_signal: 'First passing check after failure',
+                  failed_again: 'Recovery interrupted',
+                  resolved: 'Recovery threshold reached',
+                  paused: 'Monitoring paused',
+                  resumed: 'Monitoring resumed',
+                }
+                return (
+                  <li key={i} className={event.kind}>
+                    <b>{label(event.kind)}</b>
+                    <time>{stamp(event.at)}</time>
+                    <small>{messages[event.kind]}</small>
+                  </li>
+                )
+              })}
+            </ol>
+            <p>
+              Local time. Observed duration starts with the first failed check and includes any
+              pauses.
+            </p>
+          </div>
         </>
       )}
     </>
   )
 }
 
-export function Checks({ m, updated }: { m: Monitor; updated: number }) {
+export function Checks({
+  m,
+  updated,
+  c,
+  message,
+}: {
+  m: Monitor
+  updated: number
+  c: Controls
+  message?: string
+}) {
   const [offset, page] = useState(0)
   const [rows, set] = useState<Sample[]>([])
   const [error, fail] = useState('')
@@ -225,33 +289,62 @@ export function Checks({ m, updated }: { m: Monitor; updated: number }) {
       live = false
     }
   }, [offset, updated, m.id])
+  const stats = metric(m.checks)
   return (
-    <>
-      <h3>{m.name}</h3>
+    <div className="detail">
+      <div className="itemTitle">
+        <Mark m={m} />
+        <h3>{m.name}</h3>
+        <Badge status={state(m, c.now)} />
+      </div>
+      <p>{description(m, c.now)}</p>
+      <div className="detailActions">
+        <span>{source(m)}</span>
+        {(!cloud || manual(m)) && <Action m={m} c={c} />}
+      </div>
+      {message && <p role="status">{message}</p>}
+      {m.active && (
+        <button className="activeLink" onClick={() => c.open({ type: 'incident', id: m.active! })}>
+          Open incident #{m.active} <ChevronRight size={15} />
+        </button>
+      )}
+      <div className="facts">
+        <span>
+          Passed
+          <b>
+            {m.summary.passed} / {m.summary.total}
+          </b>
+        </span>
+        <span>
+          Median<b>{stats.median === null ? '—' : elapsed(stats.median)}</b>
+        </span>
+        <span>
+          P95<b>{stats.p95 === null ? '—' : elapsed(stats.p95)}</b>
+        </span>
+      </div>
       <p>
-        Observed check success rate · {m.summary.passed} of {m.summary.total} completed checks
-        {m.summary.start && m.summary.end
-          ? ' from ' + stamp(m.summary.start) + ' to ' + stamp(m.summary.end)
-          : ''}
-        . Missing checks and pauses add no samples.
+        {m.failures} consecutive failures open an incident. {m.successes} consecutive passes resolve
+        it.
       </p>
+      <h4>Check history</h4>
       {error && <p role="alert">{error}</p>}
       {!rows.length && <p>No observations yet.</p>}
-      {rows.slice(0, 10).map((c) => (
-        <div className="sample" key={c.id}>
+      {rows.slice(0, 10).map((s) => (
+        <div className="sample" key={s.id}>
+          <i className={'dot ' + (s.outcome === 'ok' ? 'good' : signal(s.state))} />
           <div>
             <b>
-              {c.code} {label(c.outcome)}
+              {s.code} {label(s.outcome)}
             </b>
             <small>
-              {stamp(c.at)} · {label(c.state)}
+              {stamp(s.at)} · {label(s.state)}
             </small>
           </div>
-          {ms(c.ms)}
+          <code>{response(s) ? elapsed(s.ms) : '—'}</code>
         </div>
       ))}
       <Pager offset={offset} page={page} more={rows.length > 10} />
-    </>
+    </div>
   )
 }
 
@@ -264,7 +357,7 @@ export function Pager({
   page: (n: number) => void
   more: boolean
 }) {
-  return (
+  return !offset && !more ? null : (
     <div className="pager">
       <button disabled={!offset} onClick={() => page(offset - 10)}>
         Newer
