@@ -1,5 +1,7 @@
 # PulseOps
 
+**[Live demo](https://cyash24f3.github.io/PulseOps/)** · [Status page](https://cyash24f3.github.io/PulseOps/#status) · No sign-in required
+
 PulseOps measures service latency and turns repeated failures into a single incident. Explore the browser edition or run the full scheduler on your machine.
 
 ![Browser dashboard after one simulated incident, with a real website check and separate simulated observations](docs/dashboard.png)
