@@ -1,0 +1,36 @@
+name: pulseops
+services:
+  fixture:
+    image: pulseops-local
+    build: .
+    command: ["python", "-m", "uvicorn", "pulseops.fixture:app", "--host", "0.0.0.0", "--port", "8113", "--no-access-log"]
+    networks: [monitor]
+    environment:
+      PULSE_DATA: /tmp
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8113/health',timeout=1)"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+  api:
+    image: pulseops-local
+    build: .
+    ports:
+      - "127.0.0.1:${PULSE_PORT:-8013}:8013"
+    depends_on:
+      fixture:
+        condition: service_started
+    networks: [monitor, dashboard]
+    volumes:
+      - store:/data
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8013/health',timeout=1)"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+networks:
+  dashboard: {}
+  monitor:
+    internal: true
+volumes:
+  store:
