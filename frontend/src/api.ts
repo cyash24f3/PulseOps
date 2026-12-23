@@ -14,11 +14,19 @@ export type Config = {
   failures: number
   successes: number
 }
-export type Status = { name: string; state: string; simulated: boolean }
+export type Status = {
+  name: string
+  state: string
+  simulated: boolean
+  last?: string
+  interval?: number
+}
 export type Monitor = Config & {
   id: string
   name: string
   state: string
+  manual?: boolean
+  cooldown?: number
   available: boolean
   active: number | null
   checks: Sample[]

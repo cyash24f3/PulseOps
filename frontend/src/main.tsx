@@ -32,6 +32,13 @@ import {
   type Status,
 } from './api'
 
+const cloud = import.meta.env.MODE === 'cloud'
+function age(at?: string) {
+  if (!at) return 'No samples'
+  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(at)) / 1000))
+  return (seconds > 90 ? Math.floor(seconds / 60) + ' min' : seconds + 's') + ' ago'
+}
+
 type Panel = { type: 'settings' | 'checks'; id: string } | { type: 'incident'; id: number }
 
 const symbols: Record<string, typeof Activity> = {
@@ -60,6 +67,20 @@ function MonitorRow({
   toggle: () => void
   busy: boolean
 }) {
+  const [checking, check] = useState(false)
+  const [notice, feedback] = useState('')
+  async function observe() {
+    check(true)
+    feedback('')
+    try {
+      await request('observe/' + m.id, { headers: { 'X-PulseOps': 'observe' } })
+      window.dispatchEvent(new Event('pulse-observed'))
+    } catch (e) {
+      feedback(String(e))
+    } finally {
+      check(false)
+    }
+  }
   const Icon = symbols[m.id] || Activity
   const last = m.checks[0],
     s = m.summary
@@ -74,21 +95,36 @@ function MonitorRow({
         <span>
           <strong>{m.name}</strong>
           <small>
-            {browserEdition
-              ? m.id === 'site'
-                ? 'Website · 30s'
-                : m.id === 'demo'
-                  ? 'Simulated'
-                  : 'Website · Manual'
-              : (m.id === 'demo' ? 'Simulated' : 'Local service') + ' · ' + m.interval + 's'}
+            {cloud
+              ? m.id === 'demo'
+                ? 'Internal fixture'
+                : m.manual
+                  ? 'API · Manual'
+                  : m.available
+                    ? 'Backend health'
+                    : 'No target'
+              : browserEdition
+                ? m.id === 'site'
+                  ? 'Website · 30s'
+                  : m.id === 'demo'
+                    ? 'Simulated'
+                    : 'Website · Manual'
+                : (m.id === 'demo' ? 'Simulated' : 'Local service') + ' · ' + m.interval + 's'}
           </small>
         </span>
       </button>
       <div>
-        <Badge state={m.state} />
+        <Badge
+          state={
+            cloud && last && m.enabled && Date.now() - Date.parse(last.at) > m.interval * 3000
+              ? 'stale'
+              : m.state
+          }
+        />
       </div>
       <div className="last" data-label="Last check">
         {last ? <time title={stamp(last.at)}>{format(last.at)}</time> : '—'}
+        {cloud && <small>{age(last?.at)}</small>}
       </div>
       <div className="latency" data-label="Latency">
         {last ? ms(last.ms) : '—'}
@@ -134,7 +170,22 @@ function MonitorRow({
           })}
         </span>
       </button>
-      {browserEdition ? (
+      {cloud ? (
+        <div className="controls">
+          {m.manual ? (
+            <div>
+              <button className="action" disabled={checking || !!m.cooldown} onClick={observe}>
+                {checking ? '…' : m.cooldown ? Math.ceil(m.cooldown) + 's' : 'Check'}
+              </button>
+              {notice && <small role="alert">{notice}</small>}
+            </div>
+          ) : (
+            <button className="action" onClick={history}>
+              History
+            </button>
+          )}
+        </div>
+      ) : browserEdition ? (
         <div className="controls">
           {m.id === 'demo' ? (
             <button className="action" onClick={simulate} disabled={waiting('demo')}>
@@ -189,6 +240,13 @@ function App() {
   const [error, fail] = useState('')
   const [actionError, warn] = useState('')
   const [busy, pending] = useState(false)
+  const [, clock] = useState(0)
+  useEffect(() => {
+    if (cloud) {
+      const timer = setInterval(() => clock(Date.now()), 1000)
+      return () => clearInterval(timer)
+    }
+  }, [])
   const [nonce, reload] = useState(0)
   const refresh = () => reload((n) => n + 1)
   useEffect(() => {
@@ -203,6 +261,10 @@ function App() {
     return () => window.removeEventListener('hashchange', route)
   }, [])
   useEffect(() => {
+    if (cloud) {
+      window.addEventListener('pulse-observed', refresh)
+      return () => window.removeEventListener('pulse-observed', refresh)
+    }
     if (!browserEdition) return
     const visibleCheck = () => {
       if (!document.hidden) measure('site')
@@ -248,7 +310,14 @@ function App() {
       }
     }
     poll()
-    const timer = setInterval(poll, browserEdition ? 1000 : 2500)
+    // Stop automatic network requests after a short live view, even on sleeping hosts.
+    const until = Date.now() + 70000
+    const timer = setInterval(
+      () => {
+        if (!cloud || (!document.hidden && Date.now() < until)) poll()
+      },
+      browserEdition ? 1000 : cloud ? 5000 : 2500,
+    )
     return () => {
       current = false
       clearInterval(timer)
@@ -326,7 +395,7 @@ function App() {
           <div className="updated">
             <span className={error ? 'offline' : ''}>
               <i />
-              {error ? 'Offline' : updated ? 'Live' : 'Connecting'}
+              {error ? 'Offline' : updated ? (cloud ? 'Read only' : 'Live') : 'Connecting'}
             </span>
             {browserEdition
               ? 'Browser edition'
@@ -342,6 +411,23 @@ function App() {
             </button>
           </div>
         </div>
+        {cloud && (
+          <div className="drill">
+            <div>
+              <strong>Server monitoring · FastAPI and SQLite</strong>
+              <p>
+                Python runs the checks while the server is awake. This view refreshes for one
+                minute. Select refresh to resume. A sleeping or stopped host leaves gaps in the
+                history.
+              </p>
+              <p>
+                The internal fixture is simulated. Manual checks may time out while a service wakes.
+                Retry after a minute. Backend checks require connected services. An ephemeral host
+                loses history on sleep or restart. <a href="/assets/notices.txt">Notices</a>
+              </p>
+            </div>
+          </div>
+        )}
         {(error || actionError) && <p role="alert">{error || actionError}</p>}
         {browserEdition && !readonly && !history && (
           <section className="drill">
@@ -376,8 +462,18 @@ function App() {
                 <strong>
                   {t.name}
                   {t.simulated ? ' · Simulated' : ''}
+                  {cloud && <small>{age(t.last)}</small>}
                 </strong>
-                <Badge state={t.state} />
+                <Badge
+                  state={
+                    cloud &&
+                    t.last &&
+                    t.interval &&
+                    Date.now() - Date.parse(t.last) > t.interval * 3000
+                      ? 'stale'
+                      : t.state
+                  }
+                />
               </div>
             ))}
           </div>

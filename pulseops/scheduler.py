@@ -5,7 +5,8 @@ import time
 
 import httpx
 
-from .config import TARGETS
+from .config import DATA, PUBLIC, TARGETS
+from .fixture import app as fixture_app
 from .probe import probe
 
 
@@ -16,7 +17,9 @@ class Scheduler:
         self.storage_errors = set()
         self.slots = asyncio.Semaphore(3)
         self.client = httpx.AsyncClient(
-            trust_env=False, limits=httpx.Limits(max_connections=3, max_keepalive_connections=0)
+            mounts={"http://fixture": httpx.ASGITransport(app=fixture_app)} if PUBLIC else None,
+            trust_env=False,
+            limits=httpx.Limits(max_connections=3, max_keepalive_connections=0),
         )
         self.tasks = [asyncio.create_task(self.loop(key)) for key in TARGETS]
 
@@ -27,9 +30,12 @@ class Scheduler:
             start = time.monotonic()
             try:
                 m = self.store.monitor(key)
-                if not m["enabled"] or not TARGETS[key].url:
+                if not m["enabled"] or not TARGETS[key].url or TARGETS[key].manual:
                     self.storage_errors.discard(key)
                     await wake.wait()
+                    continue
+                if PUBLIC and (DATA / "paused").exists():
+                    await asyncio.sleep(1)
                     continue
                 async with self.slots:
                     result = await probe(self.client, TARGETS[key], m["deadline"])

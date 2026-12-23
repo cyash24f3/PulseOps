@@ -131,7 +131,11 @@ export function Chart({
           <Activity />
           No response times yet
           <small>
-            {m.enabled ? 'Waiting for a completed check.' : 'Resume this monitor to collect data.'}
+            {import.meta.env.MODE === 'cloud' && !m.available
+              ? 'No backend connected.'
+              : m.enabled
+                ? 'Waiting for a completed check.'
+                : 'Resume this monitor to collect data.'}
           </small>
         </div>
       )}

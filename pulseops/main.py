@@ -2,6 +2,7 @@ import fcntl
 import json
 import secrets
 import sqlite3
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
@@ -11,7 +12,9 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .config import DATA, TARGETS, Settings
+from .config import DATA, PUBLIC, TARGETS, Settings
+from .gateway import ReadOnly, hosts
+from .probe import probe
 from .scheduler import Scheduler
 from .store import Store, summary
 
@@ -42,6 +45,11 @@ def create_app(directory=DATA, schedule=True):
                 lock.close()
                 raise RuntimeError("A scheduler already owns this data directory") from None
             app.state.store = Store(directory / "pulseops.sqlite3")
+            if PUBLIC:
+                for key, target in TARGETS.items():
+                    enabled = bool(target.url)
+                    if app.state.store.monitor(key)["enabled"] != enabled:
+                        app.state.store.configure(key, Settings(enabled=enabled))
             if schedule:
                 app.state.scheduler = Scheduler(app.state.store)
         except (sqlite3.Error, OSError):
@@ -56,8 +64,17 @@ def create_app(directory=DATA, schedule=True):
             if lock:
                 lock.close()
 
-    app = FastAPI(title="PulseOps", lifespan=lifespan)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    app = FastAPI(
+        title="PulseOps",
+        lifespan=lifespan,
+        openapi_url=None if PUBLIC else "/openapi.json",
+        redirect_slashes=not PUBLIC,
+    )
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=hosts() if PUBLIC else ["127.0.0.1", "localhost"]
+    )
+    if PUBLIC:
+        app.add_middleware(ReadOnly)
 
     def store():
         if not app.state.store:
@@ -72,6 +89,8 @@ def create_app(directory=DATA, schedule=True):
     async def health(response: Response):
         try:
             store().db.execute("SELECT id FROM monitors LIMIT 1").fetchone()
+            if PUBLIC and (not app.state.scheduler or not (DIST / "index.html").is_file()):
+                raise HTTPException(503)
             if app.state.scheduler and (
                 app.state.scheduler.storage_errors
                 or any(t.done() for t in app.state.scheduler.tasks)
@@ -88,7 +107,6 @@ def create_app(directory=DATA, schedule=True):
         ) != str(request.base_url).rstrip("/"):
             raise HTTPException(403, "Local requests only")
 
-    @app.post("/api/session")
     async def session(request: Request, response: Response):
         same_origin(request)
         response.set_cookie(
@@ -101,11 +119,53 @@ def create_app(directory=DATA, schedule=True):
         )
         return {"role": "local reviewer"}
 
+    # Only an explicit same-origin visitor action can wake an ephemeral sibling.
+    last_request = {}
+    if PUBLIC:
+
+        @app.get("/api/observe/{key}")
+        async def observe(key: str, request: Request):
+            target = TARGETS[approved(key)]
+            if (
+                not target.manual
+                or request.query_params
+                or request.headers.get("x-pulseops") != "observe"
+            ):
+                raise HTTPException(403)
+            if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+                raise HTTPException(403)
+            now = time.monotonic()
+            if now - last_request.get(key, -60) < 60:
+                raise HTTPException(429, "Check available once per minute per service.")
+            db = store()
+            scheduler = app.state.scheduler
+            if not scheduler or (directory / "paused").exists():
+                raise HTTPException(503)
+            last_request[key] = now
+            before = db.monitor(key)
+            async with scheduler.slots:
+                result = await probe(scheduler.client, target, 4)
+            db.record(key, result, before["revision"])
+            return db.checks(key, 1)[0]
+
     @app.get("/api/monitors")
     async def monitors():
-        return [store().overview(key) for key in TARGETS]
+        rows = [store().overview(key) for key in TARGETS]
+        if PUBLIC:
+            for row in rows:
+                key = row["id"]
+                row["manual"] = TARGETS[key].manual
+                if row["manual"]:
+                    row["interval"] = 60
+                    row["cooldown"] = max(0, 60 + last_request.get(key, -60) - time.monotonic())
+                    if not row["checks"]:
+                        row["state"] = "ready"
+                if (directory / "paused").exists() and row["available"]:
+                    row["state"] = "paused"
+                if not row["available"]:
+                    row["state"] = "unconfigured"
+        return rows
 
-    @app.put("/api/monitors/{key}")
     async def configure(key: str, settings: Settings, request: Request):
         same_origin(request)
         if request.cookies.get("pulseops") != app.state.session:
@@ -134,6 +194,10 @@ def create_app(directory=DATA, schedule=True):
             app.state.scheduler.changed[key].set()
         return m
 
+    if not PUBLIC:
+        app.post("/api/session")(session)
+        app.put("/api/monitors/{key}")(configure)
+
     @app.get("/api/monitors/{key}/checks")
     async def checks(key: str, limit: Limit = 60, offset: Offset = 0):
         return store().checks(approved(key), limit, offset)
@@ -155,6 +219,17 @@ def create_app(directory=DATA, schedule=True):
 
     @app.get("/api/status")
     async def status():
+        if PUBLIC:
+            return [
+                {
+                    "name": m["name"],
+                    "state": m["state"],
+                    "simulated": m["id"] == "demo",
+                    "last": m["summary"]["end"],
+                    "interval": m["interval"],
+                }
+                for m in await monitors()
+            ]
         return [
             {"name": t.name, "state": store().monitor(k)["state"], "simulated": k == "demo"}
             for k, t in TARGETS.items()
@@ -165,6 +240,8 @@ def create_app(directory=DATA, schedule=True):
     async def index():
         if (DIST / "index.html").exists():
             return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-cache"})
+        if PUBLIC:
+            raise HTTPException(503)
         return HTMLResponse(
             'PulseOps API running. <a href="/docs">Open API docs</a> · <a href="/api/status">Status</a>'
         )

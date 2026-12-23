@@ -1,6 +1,7 @@
 """Operator-owned targets. No request supplies a host, port or path."""
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -18,6 +19,7 @@ class Target:
     name: str
     url: str | None
     expected: str
+    manual: bool = False
 
 
 def local(port: int) -> str:
@@ -42,3 +44,37 @@ class Settings(BaseModel):
     deadline: Annotated[float, Field(ge=0.1, le=10)] = 2
     failures: Annotated[int, Field(ge=1, le=20)] = 3
     successes: Annotated[int, Field(ge=1, le=20)] = 2
+
+
+PUBLIC = os.getenv("PULSE_NETWORK") == "public"
+
+
+def public_targets(peers: str):
+    # Service names on an operator-owned, private Docker network only.
+    allowed = {"visionflow": ("VisionFlow", 8011), "resolveai": ("ResolveAI", 8012)}
+    enabled = set(peers.split(",")) if peers else set()
+    if not enabled <= allowed.keys() or (enabled and os.getenv("RENDER")):
+        raise ValueError("Unsupported peer configuration")
+    targets = {
+        "demo": Target("Demo service", "http://fixture/health", "demo"),
+        **{
+            key: Target(label, f"http://{key}:{port}/health" if key in enabled else None, key)
+            for key, (label, port) in allowed.items()
+        },
+    }
+
+    for key, (label, _) in allowed.items():
+        origin = os.getenv(f"PULSE_{key.upper()}_ORIGIN")
+        if not origin:
+            continue
+        if key in enabled or not re.fullmatch(
+            rf"https://(?=[a-z0-9-]{{1,63}}\.)(?:[a-z0-9-]+-)?{key}(?:-[a-z0-9-]+)?\.onrender\.com",
+            origin,
+        ):
+            raise ValueError("Invalid service origin")
+        targets[key] = Target(label, origin + "/health", key, manual=True)
+    return targets
+
+
+if PUBLIC:
+    TARGETS = public_targets(os.getenv("PULSE_PEERS", ""))
