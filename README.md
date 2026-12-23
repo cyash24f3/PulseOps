@@ -1,8 +1,14 @@
 # PulseOps
 
-**[Live demo](https://cyash24f3.github.io/PulseOps/)** · [Status page](https://cyash24f3.github.io/PulseOps/#status) · No sign-in required
+**[Live Docker app](https://cyash24f3-pulseops.onrender.com/)** · No login required
 
-PulseOps measures service latency and turns repeated failures into a single incident. Explore the browser edition or run the full scheduler on your machine.
+The Python scheduler checks an isolated demo every five seconds while the service is awake. Select **Check** beside VisionFlow or ResolveAI to measure its FastAPI health endpoint. If the service is waking up, retry after a minute. [Docker setup and rollback](docs/docker-public.md).
+
+Render Free sleeps after 15 idle minutes. Allow about a minute to wake up. SQLite data resets on sleep, restart or redeployment.
+
+**[Live browser demo](https://cyash24f3.github.io/PulseOps/)** · [Status page](https://cyash24f3.github.io/PulseOps/#status) · No sign-in required
+
+PulseOps measures service latency and turns repeated failures into a single incident. Explore the read-only Docker dashboard or run the scheduler locally with administrator controls.
 
 ![Browser dashboard after one simulated incident, with a real website check and separate simulated observations](docs/dashboard.png)
 
